@@ -440,8 +440,11 @@ def _load_configuration_file(config_file: str) -> dict:
             "Install it with: uv pip install audeer[yaml]"
         )
 
+    # The C loader of libyaml parses about ten times faster.
+    # pyyaml is built without it on some platforms
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     with open(config_file) as cf:
-        cfg = yaml.load(cf, Loader=yaml.SafeLoader)
+        cfg = yaml.load(cf, Loader=loader)
 
     # A file with only comments or whitespace also yields ``None``
     if cfg is None:

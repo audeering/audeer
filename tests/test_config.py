@@ -39,6 +39,40 @@ def test_load_configuration_comments_only_file(tmpdir):
     assert audeer.load_configuration(config_file) == {}
 
 
+@pytest.mark.parametrize("c_loader", [True, False])
+def test_load_configuration_loader(tmpdir, monkeypatch, c_loader):
+    # libyaml's C loader is used if pyyaml was built with it,
+    # its Python loader otherwise, both reading the same configuration
+    if c_loader and not hasattr(yaml, "CSafeLoader"):
+        pytest.skip("pyyaml is built without libyaml")
+    if not c_loader:
+        monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    loaders = []
+    load = yaml.load
+
+    def recording_load(stream, **kwargs):
+        loaders.append(kwargs["Loader"])
+        return load(stream, **kwargs)
+
+    monkeypatch.setattr(yaml, "load", recording_load)
+    config_file = write_config(
+        audeer.path(tmpdir, "default.yaml"),
+        "cache_root: ~/cache\nretries: 3\ntimeout: 2.5\nverbose: true\n"
+        "proxy: null\nlanguages: [de, en]\nserver:\n  port: 8080\n",
+    )
+    assert audeer.load_configuration(config_file) == {
+        "cache_root": "~/cache",
+        "retries": 3,
+        "timeout": 2.5,
+        "verbose": True,
+        "proxy": None,
+        "languages": ["de", "en"],
+        "server": {"port": 8080},
+    }
+    expected = yaml.CSafeLoader if c_loader else yaml.SafeLoader
+    assert loaders == [expected]
+
+
 def test_load_configuration_default(tmpdir):
     config_file = write_config(
         audeer.path(tmpdir, "default.yaml"),
