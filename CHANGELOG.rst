@@ -7,6 +7,13 @@ The format is based on `Keep a Changelog`_,
 and this project adheres to `Semantic Versioning`_.
 
 
+Version 2.7.1 (2026-12-18)
+--------------------------
+
+* Changed: use libyaml's C loader in ``audeer.load_configuration()``
+  if available
+
+
 Version 2.7.0 (2026-10-13)
 --------------------------
 
