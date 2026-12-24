@@ -58,18 +58,55 @@ def deprecated(
     """
 
     def _deprecated(func):
-        # functools.wraps preserves the name
-        # and docstring of the decorated code:
-        # https://docs.python.org/3/library/functools.html#functools.wraps
-        @functools.wraps(func)
-        def new_func(*args, **kwargs):
+        def warn():
             message = (
                 f"{func.__name__} is deprecated and will be removed "
                 f"with version {removal_version}."
             )
             if alternative is not None:
                 message += f" Use {alternative} instead."
-            warnings.warn(message, category=UserWarning, stacklevel=2)
+            warnings.warn(message, category=UserWarning, stacklevel=3)
+
+        # Custom metaclasses can bypass __new__ entirely, e.g. for cached
+        # instances. Keep the existing callable wrapper for those classes.
+        if inspect.isclass(func) and type(func).__call__ is type.__call__:
+            original_new = func.__new__
+
+            @functools.wraps(original_new)
+            def new_instance(cls, /, *args, **kwargs):
+                warn()
+                if original_new is object.__new__:
+                    if cls.__init__ is not object.__init__ or not (args or kwargs):
+                        return original_new(cls)
+                return original_new(cls, *args, **kwargs)
+
+            # inspect.signature() drops the class receiver of __new__.
+            # Preserve the original public signature on the wrapper, not the
+            # class: subclasses may still declare a different constructor.
+            try:
+                signature = inspect.signature(func)
+            except (TypeError, ValueError):
+                pass  # Some built-in constructors have no inspectable signature.
+            else:
+                name = "cls"
+                while name in signature.parameters:
+                    name += "_"
+                receiver = inspect.Parameter(name, inspect.Parameter.POSITIONAL_ONLY)
+                new_instance.__signature__ = signature.replace(
+                    parameters=[receiver, *signature.parameters.values()]
+                )
+
+            try:
+                func.__new__ = staticmethod(new_instance)
+            except TypeError:
+                # Immutable built-in types cannot be modified. Keep their wrapper.
+                pass
+            else:
+                return func
+
+        @functools.wraps(func)
+        def new_func(*args, **kwargs):
+            warn()
             return func(*args, **kwargs)
 
         return new_func

@@ -1,3 +1,4 @@
+import inspect
 import os
 import subprocess
 import warnings
@@ -54,6 +55,132 @@ def test_deprecated():
         DeprecatedClass()
         assert issubclass(w[-1].category, UserWarning)
         assert expected_message == str(w[-1].message)
+
+
+def test_deprecated_class_preserves_identity_and_members():
+    class Repository:
+        """Repository object."""
+
+        @classmethod
+        def name(cls):
+            return cls.__name__
+
+        def __init__(self, name: str, *, backend="file"):
+            self.name_value = name
+            self.backend = backend
+
+    signature = inspect.signature(Repository)
+    deprecated = audeer.deprecated(removal_version="2.2.0", alternative="Store")
+    with warnings.catch_warnings(record=True) as records:
+        warnings.simplefilter("always")
+        wrapped = deprecated(Repository)
+        assert inspect.isclass(wrapped)
+        assert wrapped is Repository
+        assert inspect.signature(wrapped) == signature
+        assert wrapped.name() == "Repository"
+        assert not records
+        line = inspect.currentframe().f_lineno + 1
+        instance = wrapped("local", backend="memory")
+        assert isinstance(instance, wrapped)
+        assert (instance.name_value, instance.backend) == ("local", "memory")
+        assert len(records) == 1
+        assert (records[0].filename, records[0].lineno) == (__file__, line)
+        assert records[0].category is UserWarning
+        assert str(records[0].message) == (
+            "Repository is deprecated and will be removed with version 2.2.0."
+            " Use Store instead."
+        )
+
+    class Derived(wrapped):
+        def __init__(self, name):
+            super().__init__(name, backend="derived")
+
+    with pytest.warns(UserWarning, match="^Repository is deprecated") as records:
+        instance = Derived("local")
+    assert len(records) == 1
+    assert isinstance(instance, Repository)
+    assert instance.backend == "derived"
+
+
+def test_deprecated_class_default_constructor():
+    @audeer.deprecated(removal_version="2")
+    class Plain:
+        pass
+
+    assert inspect.signature(Plain) == inspect.Signature()
+    with pytest.warns(UserWarning, match="^Plain is deprecated"):
+        assert isinstance(Plain(), Plain)
+    with pytest.warns(UserWarning, match="^Plain is deprecated"):
+        with pytest.raises(TypeError):
+            Plain(1)
+
+
+def test_deprecated_class_custom_allocation():
+    class Factory:
+        def __new__(cls, *, value):
+            return value
+
+    original_signature = inspect.signature(Factory)
+    wrapped = audeer.deprecated(removal_version="2")(Factory)
+    assert inspect.isclass(wrapped)
+    assert inspect.signature(wrapped) == original_signature
+    with pytest.warns(UserWarning, match="^Factory is deprecated") as records:
+        assert wrapped(value=3) == 3
+    assert len(records) == 1
+
+
+def test_deprecated_class_inherited_new():
+    class Base:
+        def __new__(cls, /, *args, **kwargs):
+            return object.__new__(cls)
+
+    class Child(Base):
+        def __init__(self, *, cls):
+            self.value = cls
+
+    signature = inspect.signature(Child)
+    wrapped = audeer.deprecated(removal_version="2")(Child)
+    assert inspect.signature(wrapped) == signature
+    with pytest.warns(UserWarning, match="^Child is deprecated"):
+        assert wrapped(cls=123).value == 123
+
+
+def test_deprecated_class_multiple_decorators():
+    @audeer.deprecated(removal_version="2")
+    class Base:
+        pass
+
+    @audeer.deprecated(removal_version="3")
+    class Child(Base):
+        pass
+
+    with pytest.warns(UserWarning) as records:
+        assert isinstance(Child(), Base)
+    assert [str(record.message) for record in records] == [
+        "Child is deprecated and will be removed with version 3.",
+        "Base is deprecated and will be removed with version 2.",
+    ]
+
+
+def test_deprecated_custom_metaclass():
+    class Meta(type):
+        def __call__(cls, value):
+            return value
+
+    class Factory(metaclass=Meta):
+        pass
+
+    wrapped = audeer.deprecated(removal_version="2")(Factory)
+    with pytest.warns(UserWarning, match="^Factory is deprecated") as records:
+        assert wrapped("cached") == "cached"
+    assert len(records) == 1
+
+
+def test_deprecated_immutable_builtin():
+    # Built-in classes that cannot be mutated retain the previous callable API.
+    wrapped = audeer.deprecated(removal_version="2")(int)
+    with pytest.warns(UserWarning, match="^int is deprecated"):
+        assert wrapped("3") == 3
 
 
 def test_deprecated_default_value():
