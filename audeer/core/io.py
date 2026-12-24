@@ -8,8 +8,10 @@ import itertools
 import json
 import os
 import shutil
+import stat
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 
@@ -884,10 +886,12 @@ def move(
     """Move a file or folder independent of operating system.
 
     As :func:`os.rename` works differently
-    under Unix and Windows
-    and :func:`shutil.move` can be slow,
-    we use :func:`os.replace`
-    to move the file/folder.
+    under Unix and Windows,
+    we use :func:`os.replace` when both paths are on the same file system.
+    For a regular file on a different file system,
+    copy it into the destination directory before replacing the destination
+    and removing the source.
+    If removing the source fails, both files remain and the error is raised.
 
     Args:
         src_path: source file/folder path
@@ -916,7 +920,19 @@ def move(
         ['file2']
 
     """
-    os.replace(src_path, dst_path)
+    try:
+        os.replace(src_path, dst_path)
+    except OSError as error:
+        if error.errno != errno.EXDEV or not stat.S_ISREG(os.lstat(src_path).st_mode):
+            raise
+
+        dst_dir = os.path.dirname(os.fsdecode(dst_path)) or os.curdir
+        with tempfile.TemporaryDirectory(dir=dst_dir) as tmp_dir:
+            tmp_file = os.path.join(tmp_dir, "file")
+            shutil.copy2(src_path, tmp_file)
+            os.replace(tmp_file, dst_path)
+
+        os.remove(src_path)
 
 
 def move_file(
