@@ -1,7 +1,9 @@
 import contextlib
+import errno
 import os
 import platform
 import re
+import shutil
 import stat
 import sys
 import time
@@ -1662,6 +1664,160 @@ def test_move(tmpdir, src_path, dst_path):
             assert os.path.exists(os.path.join(tmp_dir, dst_path))
             assert not os.path.exists(os.path.join(tmp_dir, dst_path, "file.txt"))
             assert os.path.isdir(os.path.join(tmp_dir, dst_path))
+
+
+@pytest.fixture
+def mock_cross_device_replace(monkeypatch):
+    real_replace = os.replace
+    cross_device = OSError(errno.EXDEV, "simulated cross-device failure")
+
+    def install(source):
+        def replace(src, dst):
+            if os.fsdecode(src) == str(source):
+                raise cross_device
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", replace)
+        return cross_device
+
+    return install
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_move_cross_device_file(tmp_path, mock_cross_device_replace, existing):
+    src = tmp_path / "input"
+    dst = tmp_path / "output"
+    src.write_bytes(b"new content")
+    os.utime(src, (1_700_000_000, 1_700_000_000))
+    original_mtime = src.stat().st_mtime_ns
+    if existing:
+        dst.write_bytes(b"old content")
+    mock_cross_device_replace(src)
+
+    audeer.move_file(src, os.fsencode(dst))
+
+    assert not src.exists()
+    assert dst.read_bytes() == b"new content"
+    assert dst.stat().st_mtime_ns == original_mtime
+    assert set(tmp_path.iterdir()) == {dst}
+
+
+def test_move_cross_device_unsupported_source(tmp_path, mock_cross_device_replace):
+    src = tmp_path / "input"
+    dst = tmp_path / "output"
+    src.mkdir()
+    error = mock_cross_device_replace(src)
+
+    with pytest.raises(OSError) as caught:
+        audeer.move(src, dst)
+
+    assert caught.value is error
+    assert src.is_dir()
+    assert not dst.exists()
+
+
+def test_move_cross_device_does_not_follow_source_link(
+    tmp_path, mock_cross_device_replace
+):
+    src = tmp_path / "input"
+    target = tmp_path / "original"
+    dst = tmp_path / "output"
+    target.write_bytes(b"original")
+    try:
+        src.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("The test environment cannot create symbolic links.")
+    error = mock_cross_device_replace(src)
+
+    with pytest.raises(OSError) as caught:
+        audeer.move(src, dst)
+
+    assert caught.value is error
+    assert src.is_symlink()
+    assert target.read_bytes() == b"original"
+    assert not dst.exists()
+
+
+def test_move_other_replace_error(tmp_path, monkeypatch):
+    src = tmp_path / "input"
+    src.write_bytes(b"original")
+    error = PermissionError(errno.EACCES, "simulated permission error")
+
+    def replace(*args):
+        raise error
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(PermissionError) as caught:
+        audeer.move(src, tmp_path / "output")
+
+    assert caught.value is error
+    assert set(tmp_path.iterdir()) == {src}
+
+
+def test_move_cross_device_copy_failure(
+    tmp_path, monkeypatch, mock_cross_device_replace
+):
+    src = tmp_path / "input"
+    dst = tmp_path / "output"
+    src.write_bytes(b"new content")
+    dst.write_bytes(b"old content")
+    mock_cross_device_replace(src)
+    error = OSError(errno.ENOSPC, "simulated copy failure")
+
+    def copy(_, target):
+        with open(target, "wb") as file:
+            file.write(b"partial content")
+        raise error
+
+    monkeypatch.setattr(shutil, "copy2", copy)
+    with pytest.raises(OSError) as caught:
+        audeer.move(src, dst)
+
+    assert caught.value is error
+    assert src.read_bytes() == b"new content"
+    assert dst.read_bytes() == b"old content"
+    assert set(tmp_path.iterdir()) == {src, dst}
+
+
+def test_move_cross_device_rejects_destination_directory(
+    tmp_path, mock_cross_device_replace
+):
+    src = tmp_path / "input"
+    dst = tmp_path / "output"
+    src.write_bytes(b"new content")
+    dst.mkdir()
+    cross_device = mock_cross_device_replace(src)
+
+    with pytest.raises(OSError) as caught:
+        audeer.move(src, dst)
+
+    assert caught.value is not cross_device
+    assert src.read_bytes() == b"new content"
+    assert not list(dst.iterdir())
+    assert set(tmp_path.iterdir()) == {src, dst}
+
+
+def test_move_cross_device_source_removal_failure(
+    tmp_path, monkeypatch, mock_cross_device_replace
+):
+    src = tmp_path / "input"
+    dst = tmp_path / "output"
+    src.write_bytes(b"new content")
+    mock_cross_device_replace(src)
+    error = PermissionError(errno.EACCES, "simulated source removal error")
+
+    def remove(path):
+        assert path == src
+        raise error
+
+    monkeypatch.setattr(os, "remove", remove)
+    with pytest.raises(PermissionError) as caught:
+        audeer.move(src, dst)
+
+    assert caught.value is error
+    assert src.read_bytes() == b"new content"
+    assert dst.read_bytes() == b"new content"
+    assert set(tmp_path.iterdir()) == {src, dst}
 
 
 @pytest.mark.parametrize(
