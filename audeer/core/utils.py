@@ -764,6 +764,8 @@ def sort_versions(
 
     If a version starts with ``v``,
     the ``v`` is ignored during sorting.
+    When comparing a numeric and a text component at the same position,
+    the numeric component sorts first.
 
     Args:
         versions: sequence with semantic version numbers
@@ -797,7 +799,7 @@ def sort_versions(
 
     def sort_key(value):
         value = value.removeprefix("v")
-        return LooseVersion(value)
+        return [(isinstance(part, str), part) for part in LooseVersion(value).version]
 
     return sorted(versions, key=sort_key)
 
